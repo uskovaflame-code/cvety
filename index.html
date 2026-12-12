@@ -762,6 +762,9 @@ body:has(.save-status:not(.hidden)) .toast {bottom:calc(137px + env(safe-area-in
 .note-body p {font-size:12px;margin:4px 0;line-height:1.5}
 .reference-extras {margin:20px 0 0}
 .reference-extras summary {color:var(--ink-2);font-size:13px;padding:8px 0 15px;cursor:pointer}
+.card,.block,.hero,.empty,.summary {backdrop-filter:none;-webkit-backdrop-filter:none}
+/* Skip layout and painting of offscreen cards, keeping their scroll space. */
+#list .card {content-visibility:auto;contain-intrinsic-size:auto 248px}
 .reference-extras .stats {margin-top:0}
 :root[data-theme="light"] .reference-status {background:#3855270d}
 :root[data-theme="light"] .orb {color:#315e27;background:#527b2520}
@@ -997,10 +1000,15 @@ async function readChunks(prefix){
   const n=parseInt(await csGet(prefix+'_n')||'0',10);
   if(!n) return {n:0,raw:'',holes:false};
   let s='', holes=false;
-  for(let i=0;i<n;i++){
-    const v=await csGet(prefix+'_'+i);
-    if(v==null||v==='') holes=true;
-    s+=(v||'');
+  // Telegram supports reading multiple keys in one request.
+  for(let start=0;start<n;start+=50){
+    const keys=Array.from({length:Math.min(50,n-start)},(_,i)=>prefix+'_'+(start+i));
+    const values=await csGetMany(keys);
+    for(const key of keys){
+      const v=values[key];
+      if(v==null||v==='') holes=true;
+      s+=(v||'');
+    }
   }
   return {n:n,raw:s,holes:holes};
 }
@@ -1055,6 +1063,7 @@ async function loadData(){
 }
 
 let SAVE_QUEUE=Promise.resolve(), SAVE_VERSION=0;
+let SAVE_PARTS=null, SAVE_COUNT=null;
 function saveData(){
   if(!READ_OK){ showLock(); return false; }         // не читалось — не пишем
   const raw=JSON.stringify(DB);
@@ -1066,17 +1075,27 @@ function saveData(){
     // A newer queued snapshot contains all preceding actions.
     if(version!==SAVE_VERSION)return true;
     try{
+      // Cache only acknowledged cloud values. Failed partial saves can be retried.
+      if(SAVE_PARTS===null){
+        SAVE_PARTS=[];
+        if(CLOUD_N>0&&LOADED_RAW)for(let i=0;i<LOADED_RAW.length;i+=CHUNK)SAVE_PARTS.push(LOADED_RAW.slice(i,i+CHUNK));
+        SAVE_COUNT=SAVE_PARTS.length||null;
+      }
       const parts=[]; for(let i=0;i<raw.length;i+=CHUNK) parts.push(raw.slice(i,i+CHUNK));
       for(let i=0;i<parts.length;i++){
+        if(parts[i]===SAVE_PARTS[i])continue;
         if(!await csSet(KEY+'_'+i,parts[i])){
           if(version===SAVE_VERSION){setSaveStatus('error');return failSave();}
           return false;
         }
+        SAVE_PARTS[i]=parts[i];
       }
-      if(!await csSet(KEY+'_n',String(parts.length))){
+      if(SAVE_COUNT!==parts.length&&!await csSet(KEY+'_n',String(parts.length))){
         if(version===SAVE_VERSION){setSaveStatus('error');return failSave();}
         return false;
       }
+      SAVE_COUNT=parts.length;
+      SAVE_PARTS.length=parts.length;
       LOADED_RAW=raw;
       if(version===SAVE_VERSION)setSaveStatus('saved');
       return true;
@@ -2105,7 +2124,7 @@ $('#sheetMenu').onclick=async e=>{
  if(act==='data')openDataSheet();
  if(act==='theme')$('#themeBtn').click();
  if(act==='bulk'){uiView='plants';enterSel();}
- if(act==='all'){DB.filter='all';uiView='plants';await saveData();renderHome();}
+ if(act==='all'){DB.filter='all';uiView='plants';lsSet('botanik_view_filter','all');renderHome();}
 };
 const locationRow=document.createElement('div');locationRow.className='location-row';
 locationRow.innerHTML='<div><h2 id="locationTitle">Мои растения</h2><span id="totalPlants"></span></div>';
